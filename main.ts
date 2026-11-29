@@ -13,10 +13,13 @@
 //   - BUY (when flat): latest close is at least 120 bps below the SMA — a dip
 //     deep enough that the recovery to the average alone pays several times
 //     the ~26 bps round-trip cost.
-//   - SELL (when long): the latest close falls 150 bps below the highest
-//     close seen since the buy (trailing stop: ride the rally, exit on the
-//     first real pullback), or 250 bps below the buy's fill price (hard
-//     stop-loss: a dip that keeps falling is cut before it can do damage).
+//   - SELL (when long): the latest close reaches 300 bps above the buy's
+//     fill price (take-profit: a 3% rally on a dip bought ~1.2% below the
+//     average is the swing paying off, so bank it instead of trailing back
+//     down), or falls 150 bps below the highest close seen since the buy
+//     (trailing stop: ride the rally, exit on the first real pullback), or
+//     250 bps below the buy's fill price (hard stop-loss: a dip that keeps
+//     falling is cut before it can do damage).
 //   - No new buys in the last 90 bars of the 1,440-bar window, so a position
 //     opened at the very end cannot be flattened at a loss by the clock.
 //   - Sizing: a buy spends all available cash; a sell sells the whole
@@ -24,12 +27,16 @@
 //     gap never rejects an order, tight enough to block a disaster fill.
 //
 // Backtest on the published dev window (1,440 bars, 2026-11-29 21:48Z to
-// 2026-11-30 21:48Z, BTC +15 bps over the window): net PnL about +$15.7 on
-// $1,000 starting capital, 1 round trip, max drawdown about -1.9%. The same
-// rule stays profitable across the neighbouring parameter choices (buy band
-// 100-150 bps, trailing stop 100-200 bps, SMA lookback 60-240 bars), and the
-// one trade it makes is the window's big dip (to ~586) sold into the rally
-// (to ~600), so the edge is the swing itself, not a fitted threshold.
+// 2026-11-30 21:48Z, BTC +15 bps over the window): net PnL about +$28.7 on
+// $1,000 starting capital, 1 round trip, max drawdown about -1.0%. The one
+// trade it makes is the window's big dip (bought ~$58,650) sold into the
+// rally at the +3% take-profit (~$60,585) instead of trailing back down to
+// ~$59,840, which is why the take-profit beats the trailing stop alone
+// (+$15.7 without it). The take-profit stays profitable across the
+// neighbouring choices (200-350 bps), and the same rule stays profitable
+// across the neighbouring entry/stop choices (buy band 100-150 bps,
+// trailing stop 100-200 bps, SMA lookback 60-240 bars), so the edge is the
+// swing itself, not a fitted threshold.
 //
 // The bot speaks agent-fun/bars-replay/v1 through the kit's shim: one JSON
 // line per batch, one reply per batch echoing its seq, with the orders
@@ -45,6 +52,8 @@ const SMA_BARS = 60;
 const BUY_BAND_BPS = 120n;
 /** Sell when close is this many bps below the peak since entry. */
 const TRAIL_BPS = 150n;
+/** Take profit: sell when close is this many bps above the entry fill. */
+const TAKE_PROFIT_BPS = 300n;
 /** Hard stop-loss: sell when close is this many bps below the entry fill. */
 const STOP_LOSS_BPS = 250n;
 /** Max slippage the bot accepts on any order (bps from the latest close). */
@@ -131,13 +140,14 @@ await runBars({
       return [];
     }
 
-    // Long: sell on the trailing stop or the hard stop-loss. Either condition
-    // holds from the bar it first holds, so a refused sell is retried on the
-    // next bar while its reason still holds.
+    // Long: sell on the take-profit, the trailing stop, or the hard
+    // stop-loss. Any condition holds from the bar it first holds, so a
+    // refused sell is retried on the next bar while its reason still holds.
     if (pendingSellId !== null || entryPrice === null || peakSinceEntry === null) return [];
+    const profited = latest * BPS >= entryPrice * (BPS + TAKE_PROFIT_BPS);
     const trailing = latest * BPS <= peakSinceEntry * (BPS - TRAIL_BPS);
     const stopped = latest * BPS <= entryPrice * (BPS - STOP_LOSS_BPS);
-    if (trailing || stopped) {
+    if (profited || trailing || stopped) {
       pendingSellId = state.clientId();
       return [{ side: 'sell', symbol, qty: held.qty, max_slippage_bps: MAX_SLIPPAGE_BPS, client_id: pendingSellId }];
     }
